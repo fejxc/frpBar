@@ -5,9 +5,15 @@
 # 用法:
 #   ./build.sh                      编译 build/frpBar.app（生成图标 + ad-hoc 签名）
 #   ./build.sh build                同上
+#   ./build.sh --universal          编译 Universal（arm64 + x86_64）版本到 build/frpBar.app，并打包 zip + sha256 到 build/dist/
+#   ./build.sh --zip                编译当前架构并打包 zip + sha256 到 build/dist/
 #   ./build.sh --install            编译并安装到 ~/Applications/frpBar.app，然后启动
 #   ./build.sh --selftest [参数…]    编译并运行 Sources/Core + Tests/main.swift 自检程序，额外参数原样转发
 #   ./build.sh --icon               仅重新生成图标 (build/icon.iconset)
+#
+# 环境变量:
+#   FRPBAR_ARCH=arm64|x86_64        指定单一目标架构（默认跟随当前机器）
+#
 #
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -23,6 +29,8 @@ INSTALL_PARENT="${HOME:-}/Applications"
 INSTALL_PATH="$INSTALL_PARENT/$APP_NAME.app"
 TARGET="arm64-apple-macos13.0"
 SDK=""
+BUILD_ARCH="${FRPBAR_ARCH:-$(uname -m)}"
+DIST_DIR="$BUILD_DIR/dist"
 
 log() { printf '[frpBar] %s\n' "$*"; }
 die() { printf '[frpBar] 错误: %s\n' "$*" >&2; exit 1; }
@@ -31,10 +39,14 @@ usage() {
   cat <<EOF
 用法: ./build.sh [模式] [额外参数…]
   build | (无参数)      编译 build/frpBar.app（生成图标 + ad-hoc 签名）
+  --universal | universal 编译 Universal（arm64 + x86_64）版本，并打包 zip + sha256 到 build/dist/
+  --zip | zip          编译当前架构并打包 zip + sha256 到 build/dist/
   --install | install   编译并安装到 ~/Applications/frpBar.app，然后启动
   --selftest | selftest 编译并运行 Sources/Core + Tests/main.swift 自检程序（额外参数原样转发）
   --icon | icon         仅重新生成图标 (build/icon.iconset)
   --help | -h           显示本帮助
+
+环境变量: FRPBAR_ARCH=arm64|x86_64 指定单一目标架构（默认跟随当前机器）
 EOF
 }
 
@@ -74,6 +86,7 @@ check_tools() {
   need sips
   need plutil
   need codesign
+  need lipo
   SDK="$(xcrun --sdk macosx --show-sdk-path 2>/dev/null || true)"
   if [[ -z "$SDK" || ! -d "$SDK" ]]; then
     die "找不到 macOS SDK，请先安装 Command Line Tools: xcode-select --install"
@@ -114,12 +127,21 @@ write_icns() {
   iconutil -c icns "$ICONSET" -o "$1"
 }
 
+# 用指定架构把全部源码编译到 $2。
+compile_slice() {
+  local arch="$1" out="$2"
+  local target="$arch-apple-macos13.0"
+  log "编译 ${#CORE_FILES[@]} 个 Core + ${#APP_FILES[@]} 个 App 文件 (-O, -target $target) ..."
+  swiftc -O -parse-as-library -target "$target" -sdk "$SDK" \
+    "${CORE_FILES[@]}" "${APP_FILES[@]}" -o "$out"
+}
+
 compile_app() {
   check_tools
   collect_sources "Sources/Core"
-  local core=("${SOURCE_FILES[@]}")
+  CORE_FILES=("${SOURCE_FILES[@]}")
   collect_sources "Sources/App"
-  local app=("${SOURCE_FILES[@]}")
+  APP_FILES=("${SOURCE_FILES[@]}")
 
   mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
   cp Resources/Info.plist "$APP/Contents/Info.plist"
@@ -129,13 +151,33 @@ compile_app() {
   make_icon
   write_icns "$APP_ICNS"
 
-  log "编译 ${#core[@]} 个 Core + ${#app[@]} 个 App 文件 (-O, -target $TARGET) ..."
-  swiftc -O -parse-as-library -target "$TARGET" -sdk "$SDK" \
-    "${core[@]}" "${app[@]}" -o "$APP_BIN"
+  if [[ "$BUILD_ARCH" == "universal" ]]; then
+    compile_slice arm64 "$BUILD_DIR/frpBar-arm64"
+    compile_slice x86_64 "$BUILD_DIR/frpBar-x86_64"
+    lipo -create "$BUILD_DIR/frpBar-arm64" "$BUILD_DIR/frpBar-x86_64" -output "$APP_BIN"
+    log "已合并 Universal 二进制: $(lipo -info "$APP_BIN")"
+  else
+    compile_slice "$BUILD_ARCH" "$APP_BIN"
+  fi
 
   codesign --force --deep --sign - "$APP"
   codesign --verify --deep --strict "$APP" || die "签名校验失败: $APP"
   log "完成: $(pwd)/$APP"
+}
+
+# 打包 build/frpBar.app 为 build/dist/frpBar-<版本>-macos-<架构>.zip 并生成 sha256。
+package_app() {
+  compile_app
+  local version arch_label stem
+  version="$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")"
+  if [[ "$BUILD_ARCH" == "universal" ]]; then arch_label="universal"; else arch_label="$BUILD_ARCH"; fi
+  stem="frpBar-$version-macos-$arch_label"
+  mkdir -p "$DIST_DIR"
+  rm -f "$DIST_DIR/$stem.zip" "$DIST_DIR/$stem.zip.sha256"
+  # --norsrc: 不把扩展属性写成 ._* 文件，zip 在非 macOS 工具里解压也干净。
+  ditto -c -k --keepParent --norsrc "$APP" "$DIST_DIR/$stem.zip"
+  (cd "$DIST_DIR" && LC_ALL=C shasum -a 256 "$stem.zip" > "$stem.zip.sha256")
+  log "已打包: $(pwd)/$DIST_DIR/$stem.zip (+ .sha256)"
 }
 
 install_app() {
@@ -180,7 +222,7 @@ run_selftest() {
   mkdir -p "$BUILD_DIR"
   log "编译自检程序 ${BUILD_DIR}/selftest ..."
   # 不加 -parse-as-library: Tests/main.swift 使用顶层代码；其余 Tests/*.swift 只能定义函数/类型。
-  swiftc -O -target "$TARGET" -sdk "$SDK" "${SOURCE_FILES[@]}" "${test_files[@]}" -o "$BUILD_DIR/selftest"
+  swiftc -O -target "$(uname -m)-apple-macos13.0" -sdk "$SDK" "${SOURCE_FILES[@]}" "${test_files[@]}" -o "$BUILD_DIR/selftest"
   log "运行: ${BUILD_DIR}/selftest $*"
   "${BUILD_DIR}/selftest" "$@"
 }
@@ -201,6 +243,8 @@ main() {
   if [[ $# -gt 0 ]]; then shift; fi
   case "$mode" in
     build) compile_app ;;
+    universal|--universal) BUILD_ARCH="universal"; package_app ;;
+    zip|--zip) package_app ;;
     install|--install) install_app ;;
     selftest|--selftest) run_selftest "$@" ;;
     icon|--icon) icon_only ;;

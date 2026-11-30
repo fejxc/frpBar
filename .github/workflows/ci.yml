@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build & self-test (macOS, universal)
+    runs-on: macos-15
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          sw_vers
+          swiftc --version
+          xcrun --sdk macosx --show-sdk-path
+
+      - name: Self-test (Core layer)
+        run: ./build.sh --selftest
+
+      - name: Build universal app and package
+        run: ./build.sh --universal
+
+      - name: Verify bundle
+        run: |
+          plutil -lint build/frpBar.app/Contents/Info.plist
+          codesign --verify --deep --strict build/frpBar.app
+          lipo -info build/frpBar.app/Contents/MacOS/frpBar
+          test "$(lipo -archs build/frpBar.app/Contents/MacOS/frpBar | wc -w | tr -d ' ')" = "2"
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: frpBar-macos-universal
+          path: |
+            build/dist/*.zip
+            build/dist/*.sha256
+          if-no-files-found: error

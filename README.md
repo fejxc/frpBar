@@ -1,122 +1,164 @@
+<div align="center">
+
+<img src="Docs/icon.png" width="128" height="128" alt="frpBar icon">
+
 # frpBar
 
-macOS 菜单栏上的 **frpc**（frp 客户端）图形界面：实时查看服务器与各代理的状态，一键启动 / 停止 / 重启 frpc，切换配置文件，支持开机自启。只用 Xcode Command Line Tools 即可构建，**不需要 Xcode**。
+**A native macOS menu-bar app for [`frpc`](https://github.com/fatedier/frp) — see your tunnels at a glance, start / stop / restart frpc, and edit `frpc.toml` visually. No Xcode required.**
 
-> frpBar 只管理 frpc **客户端**；服务端 frps 请另行部署，不在本工具范围内。
+[![CI](https://github.com/fejxc/frpBar/actions/workflows/ci.yml/badge.svg)](https://github.com/fejxc/frpBar/actions/workflows/ci.yml)
+[![Release](https://github.com/fejxc/frpBar/actions/workflows/release.yml/badge.svg)](https://github.com/fejxc/frpBar/actions/workflows/release.yml)
+[![Latest release](https://img.shields.io/github/v/release/fejxc/frpBar?label=download)](https://github.com/fejxc/frpBar/releases)
+![Platform](https://img.shields.io/badge/platform-macOS%2013%2B-black)
+![License](https://img.shields.io/badge/license-MIT-green)
 
-## 功能特性
+[English](README.md) · [简体中文](README.zh-CN.md)
 
-- **菜单栏图标即状态**（颜色一目了然）：
-  - 🟢 **绿色**：frpc 运行中，且全部代理正常
-  - 🟠 **橙色**：frpc 运行中，但有代理未运行 / 报错
-  - 🔵 **蓝色**：frpc 运行中，但管理接口暂不可达（例如正在启动）
-  - ⚪ **灰色**：frpc 未运行
-  - 🔴 **红色**：frpc 运行中，但未登录到服务器 / 管理接口认证失败 / 配置不可用
-- **状态面板**：服务器地址；代理列表（名称、类型、本地 → 远程地址、状态、错误信息）；frpc 进程 PID 与启动方式（**托管** = 由 frpBar 启动，**外部启动** = 其它方式启动）；最近一行日志（仅托管实例）
-- **操作按钮**：启动 / 停止 / 重启 / 日志 / 设置
-- **日志页**：实时查看 `~/Library/Logs/frpBar/<配置名>.log` 的末尾内容（仅 frpBar 启动的实例会产生日志）
-- **多配置切换**：设置中的配置文件选择器列出配置目录下全部 `*.toml`（`frps*.toml` 除外），也可通过"选择…"打开任意配置文件、在 Finder 中显示，并显示 frpc 程序路径
-- **可视化编辑配置**：在 设置 → 配置文件 → **编辑配置文件…** 中用表单修改服务器、代理与 visitor，保存前逐行预览改动（见下文"可视化编辑配置"）
-- **一键开启管理接口**：见下文"开启管理接口"
-- **应用设置**：**登录时自动启动 frpBar**（macOS 登录项）；**启动 frpBar 时自动启动 frpc**（两项一起开启，重启/重新登录后隧道自动恢复）；可选的 **"退出 frpBar 时同时停止 frpc"**
+</div>
 
-## 环境要求
+---
 
-- macOS 13.0 或更高版本（默认编译为 Apple Silicon `arm64`）
-- Xcode Command Line Tools（`xcode-select --install`），含 `swiftc` 6.0 或更新版本
-- frp 0.59 的 `frpc` 可执行文件（放在配置文件所在目录，或 `/opt/homebrew/bin`、`/usr/local/bin`、`/usr/bin`、`/opt/local/bin` 之一）
+## Why
 
-## 构建与安装
+[frp](https://github.com/fatedier/frp) is a great reverse proxy, but on a Mac it usually means a Terminal window running `./frpc -c frpc.toml` that you forget about until the tunnel is down. frpBar turns the client into a proper macOS citizen: one icon in the menu bar that tells you whether everything is fine, a panel that shows every proxy, and a config editor that doesn't make you hand-edit TOML.
+
+It only manages the **client** (`frpc`). The server side (`frps`) is out of scope.
+
+## Screenshots
+
+| Status panel | Visual config editor | Diff before writing |
+|:---:|:---:|:---:|
+| <img src="Docs/screenshot-panel.png" alt="Status panel"> | <img src="Docs/screenshot-editor.png" alt="Config editor"> | <img src="Docs/screenshot-diff.png" alt="Diff preview"> |
+
+## Features
+
+- **Menu-bar icon = status** — 🟢 all proxies running · 🟠 a proxy failed · 🔵 frpc is running but its admin API isn't reachable yet · ⚪ frpc not running · 🔴 not logged in to the server / auth error / broken config
+- **Status panel** — server address, every proxy with `local → remote` address, state and error message, PID, and whether frpc was started by frpBar or elsewhere; the last log line for managed instances
+- **Start / stop / restart** — frpc runs as a child process with logs in `~/Library/Logs/frpBar/`; externally started instances are detected and (after confirmation) terminated
+- **Log viewer** — tail of the frpc log, polling noise filtered out
+- **Multiple configs** — switch between every `*.toml` next to `frpc` (`frpc.toml`, `frpc-visitor.toml`, …)
+- **Visual config editor** — edit `serverAddr`, auth, proxies and visitors in a form; **only the lines you changed are rewritten** — comments, ordering and fields the UI doesn't model are preserved byte-for-byte. Port ranges and unique names are validated, the result is checked with `frpc verify`, you preview a line diff before writing, and the original file is backed up
+- **One-click admin API** — writes `webServer.*` into `frpc.toml` (bound to `127.0.0.1`, random password, config backed up first)
+- **Start at login** — register frpBar as a login item, and optionally have it start frpc automatically, so tunnels survive a reboot
+- **No Xcode** — builds with Command Line Tools (`swiftc`) alone; ships as a Universal binary (Apple Silicon + Intel)
+
+## Install
+
+### Download
+
+Grab `frpBar-<version>-macos-universal.zip` from [Releases](https://github.com/fejxc/frpBar/releases), unzip it and move `frpBar.app` to `/Applications` (or `~/Applications`), then launch it.
+
+The app is **ad-hoc signed** (no Apple Developer certificate, not notarized), so macOS shows a warning on first launch: right-click the app → **Open**, or run `xattr -dr com.apple.quarantine /Applications/frpBar.app` once.
+
+### Build from source
+
+Requirements: macOS 13+, Command Line Tools (`xcode-select --install`), and the `frpc` binary (0.59 or later) somewhere on your machine.
 
 ```bash
+git clone https://github.com/fejxc/frpBar.git
 cd frpBar
-./build.sh              # 编译到 build/frpBar.app（自动生成图标并做 ad-hoc 签名）
-./build.sh --install    # 编译并安装到 ~/Applications/frpBar.app，然后启动
-./build.sh --selftest   # 编译并运行核心逻辑自检（Sources/Core + Tests/main.swift）
-./build.sh --icon       # 仅重新生成图标（build/icon.iconset）
+./build.sh              # build/frpBar.app
+./build.sh --install    # build, install to ~/Applications and launch
+./build.sh --universal  # Universal .app + build/dist/frpBar-<version>-macos-universal.zip (+ .sha256)
+./build.sh --selftest   # compile and run the Core-layer test suite
 ```
 
-- `--install` 会先让正在运行的 frpBar 退出，再用 `ditto` 覆盖安装并重新打开；脚本可反复执行。
-- 直接运行 `build/frpBar.app` 也可以，无需安装。
-- `--selftest` 之后的参数会原样转发给自检程序，例如 `./build.sh --selftest --config /path/frpc.toml`；自检程序也支持用环境变量 `FRPBAR_CONFIG` 指定配置文件。
-- 调试用：`FRPBAR_PREVIEW=1 ./build/frpBar.app/Contents/MacOS/frpBar` 会把面板额外显示成一个普通窗口，方便不点菜单栏就能预览。
+`FRPBAR_ARCH=x86_64 ./build.sh` cross-compiles a single-architecture build.
 
-## 使用说明
+## Quick start
 
-1. 点击菜单栏图标打开面板；图标颜色含义见上文"功能特性"。
-2. 面板顶部显示当前连接的服务器地址，下方是代理列表（名称、类型、本地 → 远程地址、状态、错误信息），以及 frpc 的 PID、启动方式和最近一行日志。
-3. 底部按钮：**启动** / **停止** / **重启** / **日志** / **设置**。
-4. **设置** 包含四部分：
-   - **配置文件**：在配置目录下的各个 `*.toml` 之间切换，"选择…"可打开任意配置文件，并可在 Finder 中显示、查看 frpc 程序路径；**编辑配置文件…** 打开可视化编辑器（见下文"可视化编辑配置"）。
-   - **管理接口**：显示状态，可一键开启（见下文）。
-   - **应用**：**登录时自动启动 frpBar**（登录项）与 **启动 frpBar 时自动启动 frpc** 两个开关——同时打开后，开机登录即自动恢复隧道；可选的 **"退出 frpBar 时同时停止 frpc"** 开关。
-   - **日志**：日志目录（可一键打开）。版本号显示在设置页右上角。
+1. Put `frpc` next to your `frpc.toml` (or install it in `/opt/homebrew/bin`, `/usr/local/bin`, …).
+2. Launch frpBar; it finds `frpc.toml` automatically (`~/frp*/frpc.toml`, `~/.config/frp/`, `/opt/homebrew/etc/frp/`, `/usr/local/etc/frp/`, `/etc/frp/`) — or pick a file in **Settings → Config file**.
+3. Click **Start**. For per-proxy status, open **Settings → Admin API → one-click enable**; frpBar backs up `frpc.toml`, adds a `webServer.*` block bound to `127.0.0.1` with a random password, and restarts frpc.
 
-### 配置文件与 frpc 的查找顺序
+The icon in the menu bar can be hidden by menu-bar managers such as Ice; mark frpBar as "always shown" there if you don't see it.
 
-- **配置文件**：环境变量 `FRPBAR_CONFIG` → 上次在设置中保存的路径 → 自动扫描 `~/frp*/frpc.toml`（取最近修改的一个）→ `~/.config/frp/frpc.toml` → `/opt/homebrew/etc/frp/frpc.toml` → `/usr/local/etc/frp/frpc.toml` → `/etc/frp/frpc.toml`
-- **frpc 程序**：配置文件同目录下的 `frpc` → `/opt/homebrew/bin/frpc` → `/usr/local/bin/frpc` → `/usr/bin/frpc` → `/opt/local/bin/frpc`
-- 两者都可以在设置中手动指定。
+## Menu-bar colors
 
-## 开启管理接口（推荐）
+| Color | Meaning |
+|---|---|
+| 🟢 Green | frpc is running and every proxy is up |
+| 🟠 Orange | frpc is running, but at least one proxy is not running or reported an error |
+| 🔵 Blue | frpc is running, but its admin API isn't reachable (still starting, or not enabled in the config) |
+| ⚪ Grey | frpc is not running |
+| 🔴 Red | frpc is running but hasn't logged in to the server, the admin API returned 401, or the config can't be read |
 
-frpBar 通过 frpc 自带的管理接口（admin API）读取实时代理状态。在设置 → **管理接口** 中点击**一键开启**后，frpBar 会：
+## Visual config editor
 
-1. 先把当前 `frpc.toml` 备份为 `frpc.toml.bak-<yyyyMMdd-HHmmss>`；
-2. 在第一个 `[[proxies]]` 之前插入：
+Open **Settings → Edit config file…**.
 
-   ```toml
-   webServer.addr = "127.0.0.1"
-   webServer.port = <从 7400 起第一个空闲端口>
-   webServer.user = "admin"
-   webServer.password = "<24 位随机密码>"
-   ```
+| Section | Editable fields |
+|---|---|
+| Server | `serverAddr`, `serverPort`, `user`, `auth.method`, `auth.token`, `loginFailExit` |
+| `[[proxies]]` | `name`, `type`, `localIP`, `localPort`, `remotePort`, `customDomains`, `subdomain`, `secretKey`, `plugin` — add / delete entries |
+| `[[visitors]]` | `name`, `type`, `serverName`, `secretKey`, `bindAddr`, `bindPort` — add / delete entries |
 
-3. 让你选择 **"写入并重启 frpc"** 或 **"仅写入配置"**。
+How your file is treated:
 
-- 管理接口只绑定 `127.0.0.1`，本机以外的机器无法访问；随机密码**只保存在 `frpc.toml` 中**。
-- 如果配置使用的是旧版的 `adminAddr / adminPort / adminUser / adminPwd` 字段，一键开启会拒绝并给出提示，请先手动改为 `webServer.*` 写法。
+- **Only changed lines are rewritten.** Comments, key order, blank lines and fields the editor doesn't model (`transport.*`, `healthCheck.*`, `webServer.*`, …) are kept verbatim; those extra fields are listed read-only at the bottom of each card.
+- **Validation before writing** — port ranges, non-empty and unique names, then `frpc verify -c` on a temporary copy (frpc itself rejects unknown fields).
+- **Diff preview** — added / removed lines with line numbers; nothing is written until you confirm.
+- **Automatic backup** — `frpc.toml.bak-<yyyyMMdd-HHmmss>` next to the file; if frpc is running you're asked whether to restart it so the new config takes effect.
 
-## 可视化编辑配置
+Fields outside the list above (OIDC options, plugin sub-options, transport settings) must still be edited by hand in the TOML file.
 
-在 设置 → 配置文件 → **编辑配置文件…** 中，可以用表单修改当前 `frpc.toml`，而不必手动改 TOML。
+## Start at login
 
-**可编辑的内容**
+Two switches in **Settings → App**:
 
-- **服务器**：`serverAddr` / `serverPort` / `user` / `auth.method` / `auth.token` / `loginFailExit`
-- **代理 `[[proxies]]`**：`name` / `type` / `localIP` / `localPort` / `remotePort` / `customDomains` / `subdomain` / `secretKey` / `plugin`，可新增、删除
-- **visitor `[[visitors]]`**：`name` / `type` / `serverName` / `secretKey` / `bindAddr` / `bindPort`，可新增、删除
+- **登录时自动启动 frpBar** registers frpBar as a macOS login item (`SMAppService`).
+- **启动 frpBar 时自动启动 frpc** starts frpc (managed) when frpBar launches and finds it not running.
 
-**保留原样的保证**
+With both on, logging in after a reboot restores the tunnel automatically. The login item is tied to the app's code signature; after rebuilding and reinstalling from source the switch may need to be turned on again (the editor tells you when that happens).
 
-- 编辑器**只改写被修改的那一行**；注释、字段顺序、以及未在界面中出现的字段（如 `transport.*`、`healthCheck.*`）都原样保留。
-- 编辑器不建模的字段会在每张卡片底部以"其他字段（原样保留）"列出，只读显示、不会被改动。
+## How it works
 
-**保存流程**
+- Status comes from frpc's built-in **admin API** (`GET /api/status` with optional Basic Auth), polled every 2 s over `127.0.0.1`. frpc 0.59 reports no traffic statistics and no visitor state, so frpBar doesn't show them either; visitors are listed from the config file.
+- frpc instances started elsewhere are found with `libproc` (executable path, cwd and arguments via `KERN_PROCARGS2`) and matched on the fully resolved config path.
+- The config editor is a line-oriented TOML editor (`Sources/Core/TomlDocumentEditor.swift`): it locates the span of each value and rewrites just that span, so the rest of the file is untouched.
 
-1. 保存前检查：端口必须在有效范围内；代理名不能为空且必须唯一；最后用 `frpc verify -c` 校验整份配置。
-2. 检查通过后显示**逐行 diff 预览**（新增 / 删除行高亮），需要你确认才会写入。
-3. 写入前自动备份为 `frpc.toml.bak-<yyyyMMdd-HHmmss>`。
-4. 保存后如果 frpc 正在运行，会询问是否重启以使改动生效。
+## Development
 
-## 安全说明
+```
+Sources/Core/   No-UI layer: TOML parsing, config model, admin API client, process manager, monitor, editor
+Sources/App/    SwiftUI menu-bar app (MenuBarExtra), panel, settings, log view, editor UI
+Tests/          ./build.sh --selftest — top-level self-test (main.swift) plus test helpers
+scripts/        App icon generator (AppKit)
+build.sh        build / --install / --universal / --selftest / --icon
+.github/        CI (build + self-test) and Release (universal zip + GitHub release) workflows
+Docs/           Screenshots used in the READMEs
+```
 
-- frpBar 不收集、不上传任何数据；状态信息只来自本机 frpc 的管理接口，日志只保存在本机 `~/Library/Logs/frpBar/`。
-- 管理接口仅监听 `127.0.0.1`，并使用随机密码；写入前会自动备份原配置。
-- 应用为本地 **ad-hoc 签名**（无开发者证书、未公证）。本机构建并安装的副本可直接打开；若把 `.app` 拷贝到其他电脑，首次打开需右键选择"打开"。
-- 对不是由 frpBar 启动的 frpc 进程，只有在你确认后才会终止（按可执行文件路径 + 配置文件完整路径匹配，相对路径按进程工作目录解析）。
+`FRPBAR_PREVIEW=1 ./build/frpBar.app/Contents/MacOS/frpBar` shows the panel as a normal window — handy for iterating on the UI without clicking the menu bar.
 
-## 卸载
+## Security notes
 
-1. 在设置中关闭 **登录时自动启动 frpBar**，然后退出 frpBar。
-2. 删除 `~/Applications/frpBar.app`。
-3. 如"系统设置 → 通用 → 登录项"中仍残留 frpBar，手动移除即可。
-4. 如不再需要，可删除日志目录 `~/Library/Logs/frpBar/`。
+- frpBar collects nothing and uploads nothing. Status is read from frpc's local admin API; logs stay in `~/Library/Logs/frpBar/`.
+- The admin API is bound to `127.0.0.1` only and uses a random password that lives solely in `frpc.toml`.
+- Config edits are backed up first and never written without a confirmation.
+- frpc processes that frpBar didn't start are only terminated after an explicit confirmation.
+- The app is ad-hoc signed; build it yourself with `./build.sh --install` if you prefer to trust your own toolchain.
 
-## 已知限制
+## Known limitations
 
-- frpc 0.59 的状态接口**不提供流量统计**，因此 frpBar 不显示流量 / 连接数。
-- frpc 的状态接口**不汇报 visitor（stcp / xtcp 访问端）的状态**；visitor 仅按配置文件列出，状态标记为 `visitor`。
-- 在终端手动启动、且未开启管理接口的 frpc，只能被识别为"运行中"，看不到各代理的详情；此时点击 **停止**，frpBar 会按"进程名 + 配置文件路径"匹配，并在确认后终止它。
-- 日志页只对由 frpBar 启动的实例有效；外部启动的 frpc 没有可供查看的日志。
-- 编辑器不覆盖 frpc 的全部字段（例如 oidc 认证、`transport`、`healthCheck`、`plugin` 的子项），这些字段需要手动修改 TOML；它们在编辑器中只读显示，且不会被改动。
+- No traffic / connection counts (not exposed by frpc 0.59's status API).
+- Visitor (`stcp` / `xtcp`) runtime state isn't reported by frpc; visitors are shown from the config only.
+- A frpc started from a Terminal without the admin API is only detectable as "running"; per-proxy details need the admin API enabled and a restart.
+- The log page only covers instances started by frpBar.
+
+## Uninstall
+
+1. Turn off **登录时自动启动 frpBar** in Settings, then quit frpBar.
+2. Delete `~/Applications/frpBar.app` (or wherever you put it).
+3. Remove frpBar from **System Settings → General → Login Items** if it's still listed.
+4. Optionally delete `~/Library/Logs/frpBar/`.
+
+## Contributing
+
+Issues and pull requests are welcome — bugs, UX ideas, translations, and field coverage for the config editor are all good places to start. Before opening a PR, run `./build.sh --selftest` and make sure it passes; CI runs the same suite on every push.
+
+## License
+
+[MIT](LICENSE) © 2026 fejxc.
+
+frpBar talks to [frp](https://github.com/fatedier/frp) but does not bundle it; frp is Apache-2.0 licensed and must be installed separately.
