@@ -11,7 +11,10 @@ permissions:
 jobs:
   release:
     name: Build & release (macOS, universal)
-    runs-on: macos-15
+    # Intel runners are used on purpose: GitHub's arm64 macOS pool is often capacity-constrained
+    # (jobs can sit in the queue until they are cancelled), and the universal build
+    # cross-compiles the arm64 slice anyway. macos-15-intel is available until Aug 2027.
+    runs-on: macos-15-intel
     timeout-minutes: 30
 
     steps:
