@@ -25,6 +25,7 @@ struct PanelView: View {
         }
         .frame(width: 372)
         .background(Color(NSColor.windowBackgroundColor))
+        .animation(.easeOut(duration: 0.14), value: page)
         .task { await monitor.refresh() }
     }
 
@@ -107,16 +108,25 @@ struct PanelView: View {
                         .foregroundStyle(.secondary)
                 }
                 if let update = monitor.lastUpdate {
-                    Text(update, style: .time)
+                    (Text("更新于 ") + Text(update, style: .time))
                         .font(.caption2)
+                        .monospacedDigit()
                         .foregroundStyle(.tertiary)
                 }
             }
             if let hint = statusHint {
-                Text(hint)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(hint)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let action = statusHintAction {
+                        Button(action.title) { action.perform() }
+                            .buttonStyle(.link)
+                            .font(.caption.weight(.medium))
+                            .controlSize(.small)
+                    }
+                }
             }
             if let adminError = monitor.adminError {
                 Text(adminError)
@@ -165,6 +175,17 @@ struct PanelView: View {
         case .configError:
             return monitor.configError
         case .starting, .runningOK, .adminAuthFailed, .unknown:
+            return nil
+        }
+    }
+
+    private var statusHintAction: (title: String, perform: () -> Void)? {
+        switch monitor.state {
+        case .stopped where monitor.config == nil:
+            return ("去选择配置文件 →", { page = .settings })
+        case .runningNoAdmin where monitor.config?.adminAPI == nil:
+            return ("去设置开启管理接口 →", { page = .settings })
+        default:
             return nil
         }
     }
@@ -221,7 +242,10 @@ struct PanelView: View {
             Button { page = .settings } label: { Image(systemName: "gearshape") }
                 .help("设置")
                 .buttonStyle(.borderless)
-            Button { NSApp.terminate(nil) } label: { Image(systemName: "power") }
+            Divider()
+                .frame(height: 14)
+                .padding(.horizontal, 2)
+            Button { NSApp.terminate(nil) } label: { Image(systemName: "rectangle.portrait.and.arrow.right") }
                 .help("退出 frpBar")
                 .buttonStyle(.borderless)
         }
@@ -247,6 +271,16 @@ struct BadgeView: View {
 struct ProxyRow: View {
     let proxy: ProxyDisplay
 
+    @State private var isHovering = false
+    @State private var copied = false
+
+    private var primaryCopyText: String {
+        if !proxy.remoteAddr.isEmpty, !proxy.isVisitor {
+            return proxy.remoteAddr
+        }
+        return proxy.localAddr
+    }
+
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: iconName)
@@ -267,12 +301,32 @@ struct ProxyRow: View {
                     StatusChip(chip: proxy.chip, text: proxy.status)
                 }
                 if !proxy.remoteAddr.isEmpty {
-                    Text("\(proxy.localAddr) → \(proxy.remoteAddr)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .textSelection(.enabled)
+                    HStack(spacing: 6) {
+                        Text("\(proxy.localAddr) → \(proxy.remoteAddr)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                        Spacer(minLength: 4)
+                        if (isHovering || copied), !primaryCopyText.isEmpty {
+                            Button {
+                                copy(primaryCopyText)
+                                copied = true
+                                Task { @MainActor in
+                                    try? await Task.sleep(nanoseconds: 1_200_000_000)
+                                    copied = false
+                                }
+                            } label: {
+                                Label(copied ? "已复制" : "复制", systemImage: copied ? "checkmark" : "doc.on.doc")
+                                    .labelStyle(.iconOnly)
+                                    .font(.caption2)
+                                    .foregroundStyle(copied ? Color.green : Color.secondary)
+                            }
+                            .buttonStyle(.borderless)
+                            .help(copied ? "已复制" : (proxy.isVisitor ? "复制本地地址" : "复制远程地址"))
+                        }
+                    }
                 }
                 if let errorText = proxy.errorText {
                     Text(errorText)
@@ -283,7 +337,8 @@ struct ProxyRow: View {
             }
         }
         .padding(8)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.045)))
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(isHovering ? 0.07 : 0.045)))
+        .onHover { isHovering = $0 }
         .contextMenu {
             if !proxy.remoteAddr.isEmpty, !proxy.isVisitor {
                 Button("复制远程地址") { copy(proxy.remoteAddr) }

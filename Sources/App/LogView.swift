@@ -5,10 +5,18 @@ struct LogView: View {
     let onBack: () -> Void
 
     @State private var lines: [String] = []
+    @State private var filterText = ""
+    @State private var autoScroll = true
 
     private var logURL: URL? {
         guard let config = monitor.config else { return nil }
         return FrpProcessManager.logFileURL(for: config)
+    }
+
+    private var filteredLines: [String] {
+        let query = filterText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return lines }
+        return lines.filter { $0.localizedCaseInsensitiveContains(query) }
     }
 
     var body: some View {
@@ -17,18 +25,50 @@ struct LogView: View {
                 Button { onBack() } label: { Image(systemName: "chevron.left") }
                     .buttonStyle(.plain)
                     .help("返回")
+                    .keyboardShortcut(.cancelAction)
                 Text("日志").font(.headline)
                 Spacer()
+                Button { autoScroll.toggle() } label: {
+                    Image(systemName: autoScroll ? "arrow.down.to.line.circle.fill" : "arrow.down.to.line.circle")
+                        .foregroundStyle(autoScroll ? Color.accentColor : Color.secondary)
+                }
+                .buttonStyle(.borderless)
+                .help(autoScroll ? "自动滚到底部：已开启（点击暂停）" : "自动滚到底部：已暂停（点击开启）")
                 Button("清空") { clear() }
+                    .controlSize(.small)
                     .disabled(logURL == nil || lines.isEmpty)
                 Button { if let url = logURL { NSWorkspace.shared.activateFileViewerSelecting([url]) } } label: {
                     Image(systemName: "folder")
                 }
+                .buttonStyle(.borderless)
                 .help("在 Finder 中显示")
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
             Divider()
+            if monitor.config != nil && !lines.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField("筛选日志…", text: $filterText)
+                        .textFieldStyle(.plain)
+                        .font(.caption)
+                    if !filterText.isEmpty {
+                        Button { filterText = "" } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("清除筛选")
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color(NSColor.controlBackgroundColor))
+                Divider()
+            }
             if monitor.config == nil {
                 Text("未选择配置文件")
                     .foregroundStyle(.secondary)
@@ -40,13 +80,19 @@ struct LogView: View {
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding()
+            } else if filteredLines.isEmpty {
+                Text("没有匹配“\(filterText)”的日志")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 2) {
-                            ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+                            ForEach(Array(filteredLines.enumerated()), id: \.offset) { index, line in
                                 Text(line)
                                     .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(lineColor(for: line))
                                     .textSelection(.enabled)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .id(index)
@@ -55,8 +101,23 @@ struct LogView: View {
                         .padding(.horizontal, 10)
                         .padding(.vertical, 8)
                     }
-                    .onAppear { proxy.scrollTo(lines.count - 1, anchor: .bottom) }
-                    .onChange(of: lines.count) { _ in proxy.scrollTo(lines.count - 1, anchor: .bottom) }
+                    .onAppear {
+                        if autoScroll, !filteredLines.isEmpty {
+                            proxy.scrollTo(filteredLines.count - 1, anchor: .bottom)
+                        }
+                    }
+                    .onChange(of: filteredLines.count) { count in
+                        if autoScroll, count > 0 {
+                            proxy.scrollTo(count - 1, anchor: .bottom)
+                        }
+                    }
+                    .onChange(of: autoScroll) { enabled in
+                        if enabled, !filteredLines.isEmpty {
+                            withAnimation(.easeOut(duration: 0.15)) {
+                                proxy.scrollTo(filteredLines.count - 1, anchor: .bottom)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -69,6 +130,16 @@ struct LogView: View {
                 load()
             }
         }
+    }
+
+    private func lineColor(for line: String) -> Color {
+        if line.contains("[E]") || line.localizedCaseInsensitiveContains("error") || line.localizedCaseInsensitiveContains("failed") {
+            return .red
+        }
+        if line.contains("[W]") || line.localizedCaseInsensitiveContains("warn") {
+            return .orange
+        }
+        return .primary
     }
 
     private func load() {

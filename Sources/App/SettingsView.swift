@@ -19,6 +19,7 @@ struct SettingsView: View {
                 Button { onBack() } label: { Image(systemName: "chevron.left") }
                     .buttonStyle(.plain)
                     .help("返回")
+                    .keyboardShortcut(.cancelAction)
                 Text("设置").font(.headline)
                 Spacer()
                 Text("frpBar \(appVersion)")
@@ -33,7 +34,7 @@ struct SettingsView: View {
                     configSection
                     adminSection
                     appSection
-                    aboutSection
+                    logSection
                 }
                 .padding(14)
             }
@@ -64,21 +65,25 @@ struct SettingsView: View {
                 }
                 .labelsHidden()
             }
-            HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: 6) {
                 Text(monitor.configPath.isEmpty ? "未选择" : monitor.configPath)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .textSelection(.enabled)
-                Spacer()
-                if monitor.config != nil {
-                    Button("编辑配置文件…") { onEdit() }
-                        .help("可视化编辑 serverAddr / 代理 / visitor，保存前先校验并预览改动")
+                HStack(spacing: 8) {
+                    if monitor.config != nil {
+                        Button("编辑配置文件…") { onEdit() }
+                            .help("可视化编辑 serverAddr / 代理 / visitor，保存前先校验并预览改动")
+                    }
+                    Button("选择…") { pickConfig() }
+                    Spacer()
+                    Button { reveal(monitor.configPath) } label: { Image(systemName: "folder") }
+                        .help("在 Finder 中显示")
+                        .disabled(monitor.configPath.isEmpty)
                 }
-                Button("选择…") { pickConfig() }
-                Button { reveal(monitor.configPath) } label: { Image(systemName: "folder") }
-                    .help("在 Finder 中显示")
+                .controlSize(.small)
             }
             if let config = monitor.config {
                 LabeledContent("服务器") {
@@ -159,7 +164,7 @@ struct SettingsView: View {
         }
     }
 
-    private var aboutSection: some View {
+    private var logSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             sectionTitle("日志")
             HStack {

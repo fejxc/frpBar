@@ -10,6 +10,7 @@ struct ConfigEditorView: View {
     @State private var pendingDelete: UUID?
     @State private var revealSecrets = false
     @State private var expanded: Set<UUID> = []
+    @State private var showDiscardConfirm = false
 
     enum Stage {
         case form, diff, saved
@@ -37,17 +38,43 @@ struct ConfigEditorView: View {
         .frame(width: 372)
         .onAppear { model.load(path: monitor.configPath) }
         .onChange(of: monitor.configPath) { model.load(path: $0) }
+        .confirmationDialog("放弃未保存的修改？", isPresented: $showDiscardConfirm, titleVisibility: .visible) {
+            Button("放弃修改", role: .destructive) { onBack() }
+            Button("继续编辑", role: .cancel) {}
+        } message: {
+            Text("当前编辑内容尚未写入配置文件，返回后将被丢弃。")
+        }
     }
 
     // MARK: - Header
 
+    private var headerTitle: String {
+        switch stage {
+        case .form: return "编辑配置"
+        case .diff: return "预览改动"
+        case .saved: return "已保存"
+        }
+    }
+
+    private func handleBack() {
+        switch stage {
+        case .diff:
+            stage = .form
+        case .form where model.isDirty:
+            showDiscardConfirm = true
+        default:
+            onBack()
+        }
+    }
+
     private var header: some View {
         HStack(spacing: 8) {
-            Button { onBack() } label: { Image(systemName: "chevron.left") }
+            Button { handleBack() } label: { Image(systemName: "chevron.left") }
                 .buttonStyle(.plain)
-                .help("返回")
+                .help(stage == .diff ? "返回修改" : "返回")
+                .keyboardShortcut(.cancelAction)
             VStack(alignment: .leading, spacing: 1) {
-                Text("编辑配置").font(.headline)
+                Text(headerTitle).font(.headline)
                 Text(model.fileName).font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
             }
             Spacer()
@@ -58,6 +85,7 @@ struct ConfigEditorView: View {
                     .controlSize(.small)
                     .buttonStyle(.borderedProminent)
                     .disabled(!model.isLoaded)
+                    .keyboardShortcut("s", modifiers: .command)
             }
         }
         .padding(.horizontal, 14)
@@ -111,8 +139,9 @@ struct ConfigEditorView: View {
                 FieldRow(label: "user", text: $model.user, issue: nil, placeholder: "可选")
                 PickerRow(label: "auth.method", selection: $model.authMethod, options: ConfigEditorModel.authMethods)
                 SecretFieldRow(label: "auth.token", text: $model.authToken, reveal: revealSecrets, issue: nil)
-                Toggle("登录失败时退出（loginFailExit）", isOn: $model.loginFailExit)
+                Toggle("登录失败时退出", isOn: $model.loginFailExit)
                     .controlSize(.small)
+                    .help("对应配置项 loginFailExit")
                 if !model.extraRootFields.isEmpty {
                     ExtraFieldsView(fields: model.extraRootFields)
                 }
@@ -207,6 +236,14 @@ struct ConfigEditorView: View {
         model.saveError = nil
         let issues = model.validate()
         guard issues.isEmpty else {
+            for issue in issues {
+                for draft in model.proxies where issue.id.hasPrefix("proxy.\(draft.id.uuidString)") {
+                    expanded.insert(draft.id)
+                }
+                for draft in model.visitors where issue.id.hasPrefix("visitor.\(draft.id.uuidString)") {
+                    expanded.insert(draft.id)
+                }
+            }
             model.saveError = "还有 \(issues.count) 处需要修正：" + issues.map(\.message).joined(separator: "；")
             return
         }
@@ -406,8 +443,34 @@ struct ProxyCard: View {
     let onConfirmDelete: () -> Void
     let onCancelDelete: () -> Void
 
+    @State private var showMore = false
+
     private func issue(_ key: String) -> String? {
         issues.first { $0.id.hasSuffix(".\(key)") }?.message
+    }
+
+    private var proxyType: String {
+        draft.type.lowercased()
+    }
+
+    private var showsRemotePort: Bool {
+        ["tcp", "udp"].contains(proxyType) || !draft.remotePort.isEmpty || issue("remotePort") != nil
+    }
+
+    private var showsDomainFields: Bool {
+        ["http", "https", "tcpmux"].contains(proxyType)
+            || !draft.customDomains.isEmpty
+            || !draft.subdomain.isEmpty
+            || issue("customDomains") != nil
+            || issue("subdomain") != nil
+    }
+
+    private var showsSecretKey: Bool {
+        ["stcp", "xtcp", "sudp"].contains(proxyType) || !draft.secretKey.isEmpty
+    }
+
+    private var hasExtraFieldsToToggle: Bool {
+        !showsRemotePort || !showsDomainFields || !showsSecretKey || draft.plugin.isEmpty
     }
 
     var body: some View {
@@ -417,11 +480,41 @@ struct ProxyCard: View {
                 PickerRow(label: "type", selection: $draft.type, options: ConfigEditorModel.proxyTypes)
                 FieldRow(label: "localIP", text: $draft.localIP, issue: nil, placeholder: "127.0.0.1")
                 FieldRow(label: "localPort", text: $draft.localPort, issue: issue("localPort"))
-                FieldRow(label: "remotePort", text: $draft.remotePort, issue: issue("remotePort"))
-                FieldRow(label: "customDomains", text: $draft.customDomains, issue: nil, placeholder: "逗号分隔")
-                FieldRow(label: "subdomain", text: $draft.subdomain, issue: nil)
-                SecretFieldRow(label: "secretKey", text: $draft.secretKey, reveal: revealSecrets, issue: nil)
-                FieldRow(label: "plugin", text: $draft.plugin, issue: nil, placeholder: "可选")
+                if showsRemotePort {
+                    FieldRow(label: "remotePort", text: $draft.remotePort, issue: issue("remotePort"))
+                }
+                if showsDomainFields {
+                    FieldRow(label: "customDomains", text: $draft.customDomains, issue: nil, placeholder: "逗号分隔")
+                    FieldRow(label: "subdomain", text: $draft.subdomain, issue: nil)
+                }
+                if showsSecretKey {
+                    SecretFieldRow(label: "secretKey", text: $draft.secretKey, reveal: revealSecrets, issue: nil)
+                }
+                if !draft.plugin.isEmpty {
+                    FieldRow(label: "plugin", text: $draft.plugin, issue: nil, placeholder: "可选")
+                }
+                if hasExtraFieldsToToggle {
+                    DisclosureGroup("更多字段", isExpanded: $showMore) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            if !showsRemotePort {
+                                FieldRow(label: "remotePort", text: $draft.remotePort, issue: issue("remotePort"))
+                            }
+                            if !showsDomainFields {
+                                FieldRow(label: "customDomains", text: $draft.customDomains, issue: nil, placeholder: "逗号分隔")
+                                FieldRow(label: "subdomain", text: $draft.subdomain, issue: nil)
+                            }
+                            if !showsSecretKey {
+                                SecretFieldRow(label: "secretKey", text: $draft.secretKey, reveal: revealSecrets, issue: nil)
+                            }
+                            if draft.plugin.isEmpty {
+                                FieldRow(label: "plugin", text: $draft.plugin, issue: nil, placeholder: "可选")
+                            }
+                        }
+                        .padding(.top, 6)
+                    }
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                }
                 if !draft.extraFields.isEmpty {
                     ExtraFieldsView(fields: draft.extraFields)
                 }
@@ -565,6 +658,7 @@ struct DiffPreviewView: View {
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
+            Divider()
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     ForEach(Array(hunks.enumerated()), id: \.offset) { _, hunk in
@@ -572,10 +666,11 @@ struct DiffPreviewView: View {
                     }
                 }
                 .padding(.horizontal, 10)
-                .padding(.bottom, 8)
+                .padding(.vertical, 8)
             }
             .frame(height: 360)
             .background(Color(NSColor.textBackgroundColor))
+            Divider()
             if let error {
                 Text(error)
                     .font(.caption)
@@ -644,13 +739,13 @@ struct DiffLineView: View {
                 .frame(width: 26, alignment: .trailing)
                 .foregroundStyle(tint == .clear ? Color.secondary : tint)
             Text(prefix + line.text)
-                .foregroundStyle(line.kind == .removed ? Color.secondary : Color.primary)
+                .foregroundStyle(line.kind == .removed ? Color.primary.opacity(0.92) : Color.primary)
         }
         .font(.system(size: 10.5, design: .monospaced))
         .textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 1)
         .padding(.horizontal, 6)
-        .background(tint == .clear ? Color.clear : tint.opacity(0.12))
+        .background(tint == .clear ? Color.clear : tint.opacity(line.kind == .removed ? 0.16 : 0.13))
     }
 }
