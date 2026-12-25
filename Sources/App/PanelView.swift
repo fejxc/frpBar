@@ -26,7 +26,8 @@ struct PanelView: View {
         .frame(width: 372)
         .background(Color(NSColor.windowBackgroundColor))
         .animation(.easeOut(duration: 0.14), value: page)
-        .task { await monitor.refresh() }
+        .onAppear { monitor.setPanelVisible(true) }
+        .onDisappear { monitor.setPanelVisible(false) }
     }
 
     // MARK: - Main page

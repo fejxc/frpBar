@@ -40,6 +40,7 @@ enum AdminAPIError: LocalizedError {
 struct FrpAdminClient {
     let config: AdminAPIConfig
     private let session: URLSession
+    private static let decoder = JSONDecoder()
 
     init(config: AdminAPIConfig) {
         self.config = config
@@ -51,6 +52,10 @@ struct FrpAdminClient {
         session = URLSession(configuration: configuration)
     }
 
+    func invalidate() {
+        session.invalidateAndCancel()
+    }
+
     func health() async -> Bool {
         (try? await perform("healthz")) != nil
     }
@@ -59,7 +64,7 @@ struct FrpAdminClient {
     func status() async throws -> [ProxyStatus] {
         let (data, _) = try await perform("api/status")
         do {
-            let decoded = try JSONDecoder().decode([String: [ProxyStatus]].self, from: data)
+            let decoded = try Self.decoder.decode([String: [ProxyStatus]].self, from: data)
             return decoded.values.flatMap { $0 }
         } catch {
             throw AdminAPIError.decoding(String(describing: error))

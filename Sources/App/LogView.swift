@@ -7,6 +7,13 @@ struct LogView: View {
     @State private var lines: [String] = []
     @State private var filterText = ""
     @State private var autoScroll = true
+    @State private var lastFileStamp: FileStamp?
+
+    private struct FileStamp: Equatable {
+        let path: String
+        let size: UInt64
+        let modified: Date?
+    }
 
     private var logURL: URL? {
         guard let config = monitor.config else { return nil }
@@ -123,11 +130,12 @@ struct LogView: View {
         }
         .frame(width: 372, height: 420)
         .background(Color(NSColor.textBackgroundColor))
-        .task {
-            load()
+        .task(id: logURL) {
+            lastFileStamp = nil
+            await loadIfChanged()
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
-                load()
+                await loadIfChanged()
             }
         }
     }
@@ -142,22 +150,40 @@ struct LogView: View {
         return .primary
     }
 
-    private func load() {
-        guard let url = logURL, let handle = try? FileHandle(forReadingFrom: url) else {
-            lines = []
+    private func loadIfChanged() async {
+        guard let url = logURL else {
+            if !lines.isEmpty { lines = [] }
+            lastFileStamp = nil
             return
+        }
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let size = attrs?[.size] as? UInt64 ?? 0
+        let modified = attrs?[.modificationDate] as? Date
+        let stamp = FileStamp(path: url.path, size: size, modified: modified)
+        guard stamp != lastFileStamp else { return }
+        lastFileStamp = stamp
+
+        let loaded = await Task.detached(priority: .utility) {
+            Self.readTail(url: url, fileSize: size)
+        }.value
+        guard !Task.isCancelled, lines != loaded else { return }
+        lines = loaded
+    }
+
+    nonisolated private static func readTail(url: URL, fileSize size: UInt64) -> [String] {
+        guard size > 0, let handle = try? FileHandle(forReadingFrom: url) else {
+            return []
         }
         defer { try? handle.close() }
 
-        let size = (try? handle.seekToEnd()) ?? 0
-        let tail = 200_000
-        try? handle.seek(toOffset: size > tail ? size - UInt64(tail) : 0)
+        let tail: UInt64 = 200_000
+        try? handle.seek(toOffset: size > tail ? size - tail : 0)
         let data = (try? handle.readToEnd()) ?? Data()
         var text = String(decoding: data, as: UTF8.self).strippingANSI
         if size > tail, let newline = text.firstIndex(of: "\n") {
             text = String(text[text.index(after: newline)...])
         }
-        lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        return text.split(separator: "\n", omittingEmptySubsequences: false)
             .map(String.init)
             .filter { !FrpMonitor.isPollingNoise($0) }
             .suffix(500)
@@ -168,5 +194,6 @@ struct LogView: View {
         guard let url = logURL else { return }
         try? "".write(to: url, atomically: true, encoding: .utf8)
         lines = []
+        lastFileStamp = nil
     }
 }

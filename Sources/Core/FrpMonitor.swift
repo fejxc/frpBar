@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Combine
 
@@ -53,8 +54,12 @@ struct ProxyDisplay: Identifiable, Equatable {
 }
 
 extension String {
+    private static let ansiEscapeRegex = try? NSRegularExpression(pattern: "\u{1B}\\[[0-9;?]*[ -/]*[@-~]")
+
     var strippingANSI: String {
-        replacingOccurrences(of: "\u{1B}\\[[0-9;?]*[ -/]*[@-~]", with: "", options: .regularExpression)
+        guard let regex = Self.ansiEscapeRegex else { return self }
+        let range = NSRange(startIndex..., in: self)
+        return regex.stringByReplacingMatches(in: self, options: [], range: range, withTemplate: "")
     }
 }
 
@@ -100,12 +105,29 @@ final class FrpMonitor: ObservableObject {
     private static let autoStartKey = "autoStartFrpc"
 
     private var timer: Timer?
+    private var timerInterval: TimeInterval?
+    private var isPanelVisible = false
+    private var isSystemSleeping = false
+    private var sleepObserver: NSObjectProtocol?
+    private var wakeObserver: NSObjectProtocol?
     private var inFlight = false
     private var lastDetection: Date?
     private var cachedRunning: RunningFrpc?
     private var client: FrpAdminClient?
     private var clientKey = ""
     private var startedAt: Date?
+    private var lastLogStamp: LogFileStamp?
+    private var lastRefreshDate: Date?
+
+    private struct LogFileStamp: Equatable {
+        let path: String
+        let size: UInt64
+        let modified: Date?
+    }
+
+    private static let visiblePollInterval: TimeInterval = 2.0
+    private static let backgroundHealthyInterval: TimeInterval = 15.0
+    private static let backgroundIdleInterval: TimeInterval = 12.0
 
     init() {
         stopFrpcOnQuit = defaults.bool(forKey: Self.stopOnQuitKey)
@@ -115,13 +137,75 @@ final class FrpMonitor: ObservableObject {
 
     func start() {
         loadConfig(path: configPath)
-        let timer = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in await self?.refresh() }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
+        observePowerEvents()
+        reschedulePolling()
+        Task { await refresh() }
         if autoStartFrpc {
             Task { await autoStartFrpcIfNeeded() }
+        }
+    }
+
+    func setPanelVisible(_ visible: Bool) {
+        guard isPanelVisible != visible else { return }
+        isPanelVisible = visible
+        if visible {
+            if let lastRefreshDate, lastUpdate != lastRefreshDate {
+                lastUpdate = lastRefreshDate
+            }
+            reschedulePolling()
+            Task { await refresh() }
+        } else {
+            reschedulePolling()
+        }
+    }
+
+    private func desiredPollInterval() -> TimeInterval? {
+        guard !isSystemSleeping, config != nil else { return nil }
+        if isPanelVisible || state == .starting {
+            return Self.visiblePollInterval
+        }
+        return state == .runningOK ? Self.backgroundHealthyInterval : Self.backgroundIdleInterval
+    }
+
+    private func reschedulePolling() {
+        let target = desiredPollInterval()
+        if target == timerInterval, (target == nil) == (timer == nil) {
+            return
+        }
+        timer?.invalidate()
+        timer = nil
+        timerInterval = target
+        guard let target else { return }
+
+        let newTimer = Timer(timeInterval: target, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in await self?.refresh() }
+        }
+        // Allow macOS to coalesce wakeups and keep CPU packages in deeper idle states.
+        newTimer.tolerance = target * 0.25
+        RunLoop.main.add(newTimer, forMode: isPanelVisible ? .common : .default)
+        timer = newTimer
+    }
+
+    private func observePowerEvents() {
+        let center = NSWorkspace.shared.notificationCenter
+        if sleepObserver == nil {
+            sleepObserver = center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.isSystemSleeping = true
+                    self?.reschedulePolling()
+                }
+            }
+        }
+        if wakeObserver == nil {
+            wakeObserver = center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.isSystemSleeping = false
+                    self.lastDetection = nil
+                    self.reschedulePolling()
+                    await self.refresh()
+                }
+            }
         }
     }
 
@@ -137,6 +221,14 @@ final class FrpMonitor: ObservableObject {
     func handleAppQuit() {
         timer?.invalidate()
         timer = nil
+        timerInterval = nil
+        let center = NSWorkspace.shared.notificationCenter
+        if let sleepObserver { center.removeObserver(sleepObserver) }
+        if let wakeObserver { center.removeObserver(wakeObserver) }
+        sleepObserver = nil
+        wakeObserver = nil
+        client?.invalidate()
+        client = nil
         if stopFrpcOnQuit, processes.isManagedRunning {
             processes.terminateManagedForQuit()
         }
@@ -145,11 +237,13 @@ final class FrpMonitor: ObservableObject {
     // MARK: - Configuration
 
     func loadConfig(path: String?) {
+        client?.invalidate()
         client = nil
         clientKey = ""
         cachedRunning = nil
         lastDetection = nil
-        adminError = nil
+        lastLogStamp = nil
+        if adminError != nil { adminError = nil }
 
         if let path, !path.isEmpty {
             configPath = path
@@ -171,7 +265,10 @@ final class FrpMonitor: ObservableObject {
         if !configPath.isEmpty, !files.contains(configPath) {
             files.insert(configPath, at: 0)
         }
-        configFiles = files
+        if configFiles != files {
+            configFiles = files
+        }
+        reschedulePolling()
     }
 
     func selectConfig(path: String) {
@@ -190,13 +287,15 @@ final class FrpMonitor: ObservableObject {
         defer { inFlight = false }
 
         guard let config else {
-            state = .configError
-            proxies = []
-            running = nil
+            if state != .configError { state = .configError }
+            if !proxies.isEmpty { proxies = [] }
+            if running != nil { running = nil }
+            reschedulePolling()
             return
         }
 
-        isManaged = processes.isManagedRunning
+        let managedNow = processes.isManagedRunning
+        if isManaged != managedNow { isManaged = managedNow }
         var runningNow = processes.managedPID.map { RunningFrpc(pid: $0, command: "frpc -c \(config.path)") }
         var statuses: [ProxyStatus]?
         var adminFailure: AdminAPIError?
@@ -213,36 +312,71 @@ final class FrpMonitor: ObservableObject {
         }
 
         if runningNow == nil {
-            runningNow = await detect(config: config, force: false, maxAge: statuses == nil ? 4 : 12)
+            let maxAge: TimeInterval = isPanelVisible
+                ? (statuses == nil ? 4 : 12)
+                : (statuses == nil ? 15 : 30)
+            runningNow = await detect(config: config, force: false, maxAge: maxAge)
         }
-        running = runningNow
-        lastUpdate = Date()
-        lastLogLine = Self.readLastLogLine(for: config)
-        adminError = nil
+        if running != runningNow { running = runningNow }
+
+        let now = Date()
+        lastRefreshDate = now
+        if isPanelVisible {
+            lastUpdate = now
+            if managedNow {
+                refreshLastLogLineIfChanged(for: config)
+            } else if lastLogLine != nil {
+                lastLogLine = nil
+                lastLogStamp = nil
+            }
+        }
+
+        var newAdminError: String?
+        let newProxies: [ProxyDisplay]
+        var newState: OverallState
 
         if let statuses {
-            proxies = Self.displays(statuses: statuses, config: config, offline: false)
+            newProxies = Self.displays(statuses: statuses, config: config, offline: false)
             if statuses.isEmpty, !config.proxies.isEmpty {
-                state = .serverUnreachable
+                newState = .serverUnreachable
             } else if statuses.contains(where: { !$0.isRunning }) {
-                state = .runningWithError
+                newState = .runningWithError
             } else {
-                state = .runningOK
+                newState = .runningOK
             }
         } else if case .unauthorized? = adminFailure {
-            state = .adminAuthFailed
-            adminError = "管理接口返回 401：配置文件里的 webServer.user / password 与运行中的 frpc 不一致，重启 frpc 后生效。"
-            proxies = Self.displays(statuses: nil, config: config, offline: false)
+            newState = .adminAuthFailed
+            newAdminError = "管理接口返回 401：配置文件里的 webServer.user / password 与运行中的 frpc 不一致，重启 frpc 后生效。"
+            newProxies = Self.displays(statuses: nil, config: config, offline: false)
         } else if runningNow != nil {
-            state = .runningNoAdmin
-            proxies = Self.displays(statuses: nil, config: config, offline: false)
+            newState = .runningNoAdmin
+            newProxies = Self.displays(statuses: nil, config: config, offline: false)
         } else {
-            state = .stopped
-            proxies = Self.displays(statuses: nil, config: config, offline: true)
+            newState = .stopped
+            newProxies = Self.displays(statuses: nil, config: config, offline: true)
         }
 
-        if state == .serverUnreachable, let startedAt, Date().timeIntervalSince(startedAt) < 6 {
-            state = .starting
+        if newState == .serverUnreachable, let startedAt, Date().timeIntervalSince(startedAt) < 6 {
+            newState = .starting
+        }
+
+        if adminError != newAdminError { adminError = newAdminError }
+        if proxies != newProxies { proxies = newProxies }
+        if state != newState { state = newState }
+        reschedulePolling()
+    }
+
+    private func refreshLastLogLineIfChanged(for config: FrpConfig) {
+        let url = FrpProcessManager.logFileURL(for: config)
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let size = attrs?[.size] as? UInt64 ?? 0
+        let modified = attrs?[.modificationDate] as? Date
+        let stamp = LogFileStamp(path: url.path, size: size, modified: modified)
+        guard stamp != lastLogStamp else { return }
+        lastLogStamp = stamp
+        let line = size > 0 ? Self.readLastLogLine(from: url, fileSize: size) : nil
+        if lastLogLine != line {
+            lastLogLine = line
         }
     }
 
@@ -251,18 +385,29 @@ final class FrpMonitor: ObservableObject {
             return RunningFrpc(pid: pid, command: "frpc -c \(config.path)")
         }
         let age = Date().timeIntervalSince(lastDetection ?? .distantPast)
-        if force || cachedRunning == nil || age >= maxAge {
-            cachedRunning = await Task.detached(priority: .utility) {
-                FrpProcessManager.detectSync(config: config)
+        if !force, age < maxAge {
+            return cachedRunning
+        }
+        if !force, let cached = cachedRunning {
+            let alive = await Task.detached(priority: .utility) {
+                FrpProcessManager.isStillRunning(cached, config: config)
             }.value
             lastDetection = Date()
+            if alive {
+                return cached
+            }
         }
+        cachedRunning = await Task.detached(priority: .utility) {
+            FrpProcessManager.detectSync(config: config)
+        }.value
+        lastDetection = Date()
         return cachedRunning
     }
 
     private func adminClient(for admin: AdminAPIConfig) -> FrpAdminClient {
         let key = "\(admin.baseURL)|\(admin.user ?? "")|\(admin.password ?? "")"
         if let client, clientKey == key { return client }
+        client?.invalidate()
         let client = FrpAdminClient(config: admin)
         self.client = client
         clientKey = key
@@ -437,12 +582,10 @@ final class FrpMonitor: ObservableObject {
         return remoteAddr
     }
 
-    nonisolated private static func readLastLogLine(for config: FrpConfig) -> String? {
-        let url = FrpProcessManager.logFileURL(for: config)
+    nonisolated private static func readLastLogLine(from url: URL, fileSize size: UInt64) -> String? {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
 
-        let size = (try? handle.seekToEnd()) ?? 0
         try? handle.seek(toOffset: size > 4096 ? size - 4096 : 0)
         let data = (try? handle.readToEnd()) ?? Data()
         let lines = String(decoding: data, as: UTF8.self)

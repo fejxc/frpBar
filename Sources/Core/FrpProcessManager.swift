@@ -170,6 +170,20 @@ final class FrpProcessManager: ObservableObject {
 
     // MARK: - Detection of externally started frpc
 
+    /// Fast-path verification for a previously detected PID so steady-state
+    /// polling avoids scanning every process on the system via `proc_listallpids`.
+    nonisolated static func isStillRunning(_ candidate: RunningFrpc, config: FrpConfig) -> Bool {
+        let pid = candidate.pid
+        guard pid > 0, kill(pid, 0) == 0,
+              let path = executablePath(pid: pid) else { return false }
+        let name = (path as NSString).lastPathComponent
+        let binaryName = (config.frpcBinaryPath as NSString).lastPathComponent
+        guard name == "frpc" || name == binaryName || path == config.frpcBinaryPath else { return false }
+        guard let arguments = processArguments(pid: pid),
+              let cwd = currentDirectory(pid: pid) else { return false }
+        return argumentsLoadConfig(arguments, cwd: cwd, config: config)
+    }
+
     /// Finds the frpc process that was started with `config`, without spawning
     /// helper processes: libproc gives us the executable path and cwd, and
     /// `KERN_PROCARGS2` gives the argument list.
